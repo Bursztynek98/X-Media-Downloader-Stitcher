@@ -101,12 +101,15 @@
   border: none;
   color: #e7e9ea;
   font-size: 14px;
+  line-height: 18px;
+  min-height: 38px;
   font-weight: 500;
   text-align: left;
   cursor: pointer;
   transition: background-color 0.15s ease;
   width: 100%;
   box-sizing: border-box;
+  flex-shrink: 0;
 }
 
 .x-dl-item:hover {
@@ -127,6 +130,34 @@
   height: 18px;
   flex-shrink: 0;
   fill: currentColor;
+}
+
+/* Scrollable image items list (max 5 items visible, rest in scroll) */
+.x-dl-images-list {
+  max-height: 190px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+  scrollbar-width: thin;
+  scrollbar-color: #3e4144 transparent;
+}
+
+.x-dl-images-list::-webkit-scrollbar {
+  width: 6px;
+}
+
+.x-dl-images-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.x-dl-images-list::-webkit-scrollbar-thumb {
+  background: #3e4144;
+  border-radius: 9999px;
+}
+
+.x-dl-images-list::-webkit-scrollbar-thumb:hover {
+  background: #71767b;
 }
 
 .x-dl-divider {

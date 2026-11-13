@@ -332,62 +332,68 @@
     header.textContent = `Pobieranie (${totalMediaCount} mediów)`;
     menu.appendChild(header);
 
-    // If multiple photos -> Option: Stitch Horizontally (Panorama / Split Post)
-    if (media.photos.length > 1) {
-      const stitchHorizBtn = createMenuItem(
-        ICON_STITCH_HORIZ,
-        `Scal w 1 obraz (Poziomo - Panorama)`,
-        'highlight',
-        async () => {
-          closeMenu();
-          await stitchAndDownloadImages(media.photos.map(p => p.url), 'horizontal', getTweetId(tweet));
-        }
-      );
-      stitchHorizBtn.addEventListener('mouseenter', () => showMultiPreview(menu, media.photos, 'horizontal', 'Podgląd scalenia poziomego'));
-      stitchHorizBtn.addEventListener('mouseleave', () => removePreview(menu));
-      menu.appendChild(stitchHorizBtn);
+    // Photos options
+    if (media.photos.length > 0) {
+      if (media.photos.length > 1) {
+        const stitchHorizBtn = createMenuItem(
+          ICON_STITCH_HORIZ,
+          `Scal w 1 obraz (Poziomo - Panorama)`,
+          'highlight',
+          async () => {
+            closeMenu();
+            await stitchAndDownloadImages(media.photos.map(p => p.url), 'horizontal', getTweetId(tweet));
+          }
+        );
+        stitchHorizBtn.addEventListener('mouseenter', () => showMultiPreview(menu, media.photos, 'horizontal', 'Podgląd scalenia poziomego'));
+        stitchHorizBtn.addEventListener('mouseleave', () => removePreview(menu));
+        menu.appendChild(stitchHorizBtn);
 
-      const stitchVertBtn = createMenuItem(
-        ICON_STITCH_VERT,
-        `Scal w 1 obraz (Pionowo)`,
-        '',
-        async () => {
-          closeMenu();
-          await stitchAndDownloadImages(media.photos.map(p => p.url), 'vertical', getTweetId(tweet));
-        }
-      );
-      stitchVertBtn.addEventListener('mouseenter', () => showMultiPreview(menu, media.photos, 'vertical', 'Podgląd scalenia pionowego'));
-      stitchVertBtn.addEventListener('mouseleave', () => removePreview(menu));
-      menu.appendChild(stitchVertBtn);
+        const stitchVertBtn = createMenuItem(
+          ICON_STITCH_VERT,
+          `Scal w 1 obraz (Pionowo)`,
+          '',
+          async () => {
+            closeMenu();
+            await stitchAndDownloadImages(media.photos.map(p => p.url), 'vertical', getTweetId(tweet));
+          }
+        );
+        stitchVertBtn.addEventListener('mouseenter', () => showMultiPreview(menu, media.photos, 'vertical', 'Podgląd scalenia pionowego'));
+        stitchVertBtn.addEventListener('mouseleave', () => removePreview(menu));
+        menu.appendChild(stitchVertBtn);
 
-      const divider = document.createElement('div');
-      divider.className = 'x-dl-divider';
-      menu.appendChild(divider);
+        const divider = document.createElement('div');
+        divider.className = 'x-dl-divider';
+        menu.appendChild(divider);
 
-      // Download all individually
-      const downloadAllBtn = createMenuItem(
-        ICON_ZIP,
-        `Pobierz wszystkie osobno (${media.photos.length})`,
-        '',
-        () => {
-          closeMenu();
-          media.photos.forEach((p, idx) => {
-            setTimeout(() => {
-              downloadFile(p.url, `x_photo_${idx + 1}_${p.id}.jpg`);
-            }, idx * 350);
-          });
-          showToast(`Rozpoczęto pobieranie ${media.photos.length} obrazków.`);
-        }
-      );
-      downloadAllBtn.addEventListener('mouseenter', () => showMultiPreview(menu, media.photos, 'horizontal', 'Wszystkie obrazki'));
-      downloadAllBtn.addEventListener('mouseleave', () => removePreview(menu));
-      menu.appendChild(downloadAllBtn);
+        // Download all individually
+        const downloadAllBtn = createMenuItem(
+          ICON_ZIP,
+          `Pobierz wszystkie osobno (${media.photos.length})`,
+          '',
+          () => {
+            closeMenu();
+            media.photos.forEach((p, idx) => {
+              setTimeout(() => {
+                downloadFile(p.url, `x_photo_${idx + 1}_${p.id}.jpg`);
+              }, idx * 350);
+            });
+            showToast(`Rozpoczęto pobieranie ${media.photos.length} obrazków.`);
+          }
+        );
+        downloadAllBtn.addEventListener('mouseenter', () => showMultiPreview(menu, media.photos, 'horizontal', 'Wszystkie obrazki'));
+        downloadAllBtn.addEventListener('mouseleave', () => removePreview(menu));
+        menu.appendChild(downloadAllBtn);
 
-      const divider2 = document.createElement('div');
-      divider2.className = 'x-dl-divider';
-      menu.appendChild(divider2);
+        const divider2 = document.createElement('div');
+        divider2.className = 'x-dl-divider';
+        menu.appendChild(divider2);
+      }
 
-      // Individual image items
+      // Individual image items container (max 5 visible, rest scrollable)
+      const imagesList = document.createElement('div');
+      imagesList.className = 'x-dl-images-list';
+      imagesList.addEventListener('scroll', () => removePreview(menu), { passive: true });
+
       media.photos.forEach((p, idx) => {
         const item = createMenuItem(
           ICON_IMAGE,
@@ -400,8 +406,10 @@
         );
         item.addEventListener('mouseenter', () => showSinglePreview(menu, p.rawUrl || p.url, `Obrazek ${idx + 1}`));
         item.addEventListener('mouseleave', () => removePreview(menu));
-        menu.appendChild(item);
+        imagesList.appendChild(item);
       });
+
+      menu.appendChild(imagesList);
     }
 
     // Videos / GIFs options: Every video gets BOTH .MP4 and .GIF download options!
