@@ -45,16 +45,29 @@
 
   // Find all tweets on page and inject button
   function processTweets() {
-    const tweets = document.querySelectorAll('article[data-testid="tweet"]:not([data-x-dl-injected])');
+    const tweets = document.querySelectorAll('article:not([data-x-dl-injected])');
     tweets.forEach(tweet => {
+      const actionBar = tweet.querySelector('div[role="group"]');
+      if (!actionBar) return;
+
+      const isTweet =
+        tweet.matches('article[data-testid="tweet"]') ||
+        !!actionBar.querySelector('[data-engagement-action], [data-testid="reply"], [data-testid="retweet"], [data-testid="like"], [data-testid="bookmark"]');
+      if (!isTweet) return;
+
+      if (actionBar.querySelector('.x-downloader-btn-wrap')) {
+        tweet.setAttribute('data-x-dl-injected', 'true');
+        return;
+      }
+
       tweet.setAttribute('data-x-dl-injected', 'true');
-      injectDownloadButton(tweet);
+      injectDownloadButton(tweet, actionBar);
     });
   }
 
   // Inject download button into action bar (role="group")
-  function injectDownloadButton(tweet) {
-    const actionBar = tweet.querySelector('div[role="group"]');
+  function injectDownloadButton(tweet, actionBar) {
+    if (!actionBar) actionBar = tweet.querySelector('div[role="group"]');
     if (!actionBar) return;
 
     // Create wrapper container matching X action buttons
@@ -87,7 +100,9 @@
     btnWrap.appendChild(btn);
 
     // Insert before bookmark or share button if available, else append
-    const targetBtn = actionBar.querySelector('button[aria-label*="Udostępnij"], button[aria-label*="Share"], [data-testid="bookmark"]');
+    const targetBtn = actionBar.querySelector(
+      '[data-engagement-action="bookmark"], [data-engagement-action="share"], [data-testid="bookmark"], button[aria-label*="Udostępnij"], button[aria-label*="Share"]'
+    );
     if (targetBtn) {
       let targetChild = targetBtn;
       while (targetChild.parentElement && targetChild.parentElement !== actionBar) {
@@ -115,6 +130,9 @@
         if (curr.tagName === 'ARTICLE' && curr !== tweet) {
           return true;
         }
+        if (curr.getAttribute('role') === 'link' && (curr.getAttribute('data-href') || '').includes('/status/')) {
+          return true;
+        }
       }
       curr = curr.parentElement;
     }
@@ -127,8 +145,39 @@
     const videos = [];
 
     // Find photo elements (including horizontal carousel / split panorama photos)
-    const photoContainers = tweet.querySelectorAll('div[data-testid="tweetPhoto"], a[href*="/photo/"]');
+    const photoContainers = tweet.querySelectorAll('div[data-testid="tweetPhoto"], a[href*="/photo/"], div[data-href*="/photo/"]');
     const seenMediaIds = new Set();
+
+    const addPhotoFromSrc = (rawSrc, container) => {
+      if (!rawSrc) return;
+
+      // Extract unique media ID from twimg URL
+      const mediaIdMatch = rawSrc.match(/media\/([A-Za-z0-9_-]+)/);
+      const mediaId = mediaIdMatch ? mediaIdMatch[1] : rawSrc;
+
+      if (!seenMediaIds.has(mediaId)) {
+        seenMediaIds.add(mediaId);
+        
+        // Convert URL to highest original resolution (name=orig)
+        const origUrl = getOrigImageUrl(rawSrc);
+
+        // Check if there is a photo index in link (e.g., /photo/1, /photo/2)
+        const link = container.closest('a[href*="/photo/"], div[data-href*="/photo/"]');
+        const href = link?.href || link?.getAttribute?.('data-href') || '';
+        let photoIndex = 999;
+        if (href) {
+          const match = href.match(/\/photo\/(\d+)/);
+          if (match) photoIndex = parseInt(match[1], 10);
+        }
+
+        photos.push({
+          id: mediaId,
+          url: origUrl,
+          rawUrl: rawSrc,
+          index: photoIndex
+        });
+      }
+    };
 
     photoContainers.forEach(container => {
       // Exclude media inside quoted tweet card or nested tweet
@@ -149,33 +198,13 @@
         }
       }
 
-      if (!rawSrc) return;
+      addPhotoFromSrc(rawSrc, container);
+    });
 
-      // Extract unique media ID from twimg URL
-      const mediaIdMatch = rawSrc.match(/media\/([A-Za-z0-9_-]+)/);
-      const mediaId = mediaIdMatch ? mediaIdMatch[1] : rawSrc;
-
-      if (!seenMediaIds.has(mediaId)) {
-        seenMediaIds.add(mediaId);
-        
-        // Convert URL to highest original resolution (name=orig)
-        const origUrl = getOrigImageUrl(rawSrc);
-
-        // Check if there is a photo index in link (e.g., /photo/1, /photo/2)
-        const link = container.closest('a[href*="/photo/"]');
-        let photoIndex = 999;
-        if (link && link.href) {
-          const match = link.href.match(/\/photo\/(\d+)/);
-          if (match) photoIndex = parseInt(match[1], 10);
-        }
-
-        photos.push({
-          id: mediaId,
-          url: origUrl,
-          rawUrl: rawSrc,
-          index: photoIndex
-        });
-      }
+    // Fallback: direct media images in case photo containers changed attributes
+    tweet.querySelectorAll('img[src*="pbs.twimg.com/media/"]').forEach(img => {
+      if (isQuotedMedia(img, tweet)) return;
+      addPhotoFromSrc(img.src, img);
     });
 
     // Sort photos by photo index (/photo/1, /photo/2, etc.) to guarantee correct stitching order
@@ -475,6 +504,10 @@
       });
     }
 
+    menu.addEventListener('click', (e) => {
+      e.stopPropagation();
+    });
+
     btnWrap.appendChild(menu);
     activeMenu = menu;
   }
@@ -591,6 +624,16 @@
     const timeLink = tweet.querySelector('time')?.parentElement;
     if (timeLink && timeLink.href) {
       const match = timeLink.href.match(/status\/(\d+)/);
+      if (match) return match[1];
+    }
+    const wrapperHref = tweet.closest('[data-href*="/status/"]')?.getAttribute('data-href');
+    if (wrapperHref) {
+      const match = wrapperHref.match(/status\/(\d+)/);
+      if (match) return match[1];
+    }
+    const statusLink = tweet.querySelector('a[href*="/status/"]');
+    if (statusLink && statusLink.href) {
+      const match = statusLink.href.match(/status\/(\d+)/);
       if (match) return match[1];
     }
     return Date.now().toString();
