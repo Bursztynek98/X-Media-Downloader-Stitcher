@@ -336,13 +336,34 @@ function lzwEncode(pixels, minCodeSize) {
 async function convertVideoToGif(videoUrl, onProgress = () => {}) {
   return new Promise((resolve, reject) => {
     const video = document.createElement('video');
-    video.crossOrigin = 'anonymous';
+    if (!videoUrl.startsWith('blob:') && !videoUrl.startsWith('data:')) {
+      video.crossOrigin = 'anonymous';
+    }
     video.preload = 'auto';
     video.muted = true;
+    video.playsInline = true;
     video.src = videoUrl;
+
+    let settled = false;
+    const safeResolve = (val) => {
+      if (!settled) {
+        settled = true;
+        video.remove();
+        resolve(val);
+      }
+    };
+    const safeReject = (err) => {
+      if (!settled) {
+        settled = true;
+        video.remove();
+        reject(err);
+      }
+    };
 
     video.onloadedmetadata = async () => {
       try {
+        if (settled) return;
+
         // Full video duration without artificial limit
         const duration = (video.duration && isFinite(video.duration)) ? video.duration : 5;
         
@@ -368,11 +389,13 @@ async function convertVideoToGif(videoUrl, onProgress = () => {}) {
         const canvas = document.createElement('canvas');
         canvas.width = width;
         canvas.height = height;
-        const ctx = canvas.getContext('2d');
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
 
         const encoder = new HighQualityGifEncoder(width, height, delayMs);
 
         for (let i = 0; i < totalFrames; i++) {
+          if (settled) return;
+
           const seekTime = i * frameInterval;
           video.currentTime = seekTime;
 
@@ -389,22 +412,24 @@ async function convertVideoToGif(videoUrl, onProgress = () => {}) {
             setTimeout(finish, 300); // Safety timeout for long video seeks
           });
 
+          if (settled) return;
+
           ctx.drawImage(video, 0, 0, width, height);
           encoder.addFrame(ctx);
           onProgress(Math.round(((i + 1) / totalFrames) * 100));
         }
 
+        if (settled) return;
+
         const gifBlob = encoder.buildBlob();
-        resolve(gifBlob);
+        safeResolve(gifBlob);
 
       } catch (err) {
-        reject(err);
-      } finally {
-        video.remove();
+        safeReject(err);
       }
     };
 
-    video.onerror = (e) => reject(new Error('Błąd ładowania wideo do konwersji GIF'));
+    video.onerror = () => safeReject(new Error('Błąd ładowania wideo do konwersji GIF'));
   });
 }
 

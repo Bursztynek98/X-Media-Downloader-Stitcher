@@ -250,17 +250,50 @@
       }
     }
 
-    // Extract video ID from this specific poster
+    // 3. Query VxTwitter / FxTwitter API via background worker (returns full muxed MP4 with audio)
+    const statusId = getTweetId(tweet);
+    if (statusId && /^\d{10,}$/.test(statusId)) {
+      const videoIndex = Math.max(0, Array.from(tweet.querySelectorAll('video')).indexOf(videoElem));
+
+      console.log('[X Downloader] Pobieranie adresu wideo z API VxTwitter dla statusId:', statusId);
+      const vxData = await fetchJsonWithBg(`https://api.vxtwitter.com/Twitter/status/${statusId}`);
+      if (vxData?.media_extended) {
+        const vidObjList = vxData.media_extended.filter(m => m.type === 'video' || m.type === 'gif');
+        const matchedVid = vidObjList[videoIndex] || vidObjList[0];
+        if (matchedVid?.url) {
+          console.log('[X Downloader] Pobrano wideo z API VxTwitter:', matchedVid.url);
+          return matchedVid.url;
+        }
+      }
+
+      console.log('[X Downloader] Próba zapasowego API FxTwitter dla statusId:', statusId);
+      const fxData = await fetchJsonWithBg(`https://api.fxtwitter.com/status/${statusId}`);
+      const fxVideos = fxData?.tweet?.media?.videos || fxData?.tweet?.media?.all?.filter(m => m.type === 'video' || m.type === 'gif');
+      if (fxVideos && fxVideos.length > 0) {
+        const matchedFx = fxVideos[videoIndex] || fxVideos[0];
+        if (matchedFx?.url) {
+          console.log('[X Downloader] Pobrano wideo z API FxTwitter:', matchedFx.url);
+          return matchedFx.url;
+        }
+      }
+    }
+
+    // 4. Fallback: Search performance entries for full video MP4s (excluding audio-only /aud/ & mp4a tracks)
     const videoIdMatch = poster.match(/(?:amplify_video_thumb|ext_tw_video_thumb)\/(\d+)/);
     const videoId = videoIdMatch ? videoIdMatch[1] : null;
 
-    // 3. Search performance entries for MP4 files loaded by Twitter player matching THIS videoId
     const resources = performance.getEntriesByType('resource');
     const mp4Entries = [];
 
     for (const entry of resources) {
       const name = entry.name;
-      if (name.includes('video.twimg.com') && name.includes('.mp4')) {
+      if (
+        name.includes('video.twimg.com') &&
+        name.includes('.mp4') &&
+        !name.includes('/aud/') &&
+        !name.includes('mp4a') &&
+        (name.includes('/vid/') || /\d+x\d+/.test(name))
+      ) {
         if (videoId && name.includes(videoId)) {
           mp4Entries.push(name);
         } else if (!videoId) {
@@ -280,36 +313,59 @@
       return mp4Entries[0];
     }
 
-    // 4. Fallback: Query VxTwitter API for tweet status ID and match video index
-    const tweetLink = tweet.querySelector('a[href*="/status/"]');
-    if (tweetLink && tweetLink.href) {
-      const statusMatch = tweetLink.href.match(/\/status\/(\d+)/);
-      if (statusMatch) {
-        const statusId = statusMatch[1];
-        console.log('[X Downloader] Pobieranie adresu wideo z API VxTwitter dla statusId:', statusId);
-        try {
-          const resp = await fetch(`https://api.vxtwitter.com/Twitter/status/${statusId}`);
-          if (resp.ok) {
-            const data = await resp.json();
-            if (data.media_extended) {
-              const vidObjList = data.media_extended.filter(m => m.type === 'video' || m.type === 'gif');
-              if (vidObjList.length > 0) {
-                const videoIndex = Array.from(tweet.querySelectorAll('video')).indexOf(videoElem);
-                const matchedVid = vidObjList[videoIndex] || vidObjList[0];
-                if (matchedVid && matchedVid.url) {
-                  console.log('[X Downloader] Pobrano wideo z API VxTwitter:', matchedVid.url);
-                  return matchedVid.url;
-                }
-              }
+    return null;
+  }
+
+  function sendBgMessage(payload) {
+    return new Promise((resolve) => {
+      try {
+        if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+          chrome.runtime.sendMessage(payload, (response) => {
+            if (chrome.runtime.lastError) {
+              resolve(null);
+            } else {
+              resolve(response || null);
             }
-          }
-        } catch (e) {
-          console.warn('[X Downloader] Błąd zapytania do API VxTwitter:', e);
+          });
+        } else {
+          resolve(null);
         }
+      } catch (e) {
+        resolve(null);
       }
+    });
+  }
+
+  async function fetchJsonWithBg(url) {
+    const bgRes = await sendBgMessage({ type: 'FETCH_JSON', url });
+    if (bgRes?.ok && bgRes.data) return bgRes.data;
+
+    try {
+      const resp = await fetch(url);
+      if (resp.ok) return await resp.json();
+    } catch (e) {
+      console.warn('[X Downloader] Błąd zapytania JSON:', url, e);
+    }
+    return null;
+  }
+
+  async function fetchMediaAsBlobUrl(url) {
+    if (url.startsWith('blob:') || url.startsWith('data:')) {
+      return { blobUrl: url, needsRevoke: false };
     }
 
-    return directSrc || null;
+    // Try background service worker first to avoid CORS/tainted canvas on video.twimg.com
+    const bgRes = await sendBgMessage({ type: 'FETCH_MEDIA_DATA_URL', url, mimeType: 'video/mp4' });
+    if (bgRes?.ok && bgRes.dataUrl) {
+      const resp = await fetch(bgRes.dataUrl);
+      const blob = await resp.blob();
+      return { blobUrl: URL.createObjectURL(blob), needsRevoke: true };
+    }
+
+    const resp = await fetch(url);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const blob = await resp.blob();
+    return { blobUrl: URL.createObjectURL(blob), needsRevoke: true };
   }
 
   // Convert Twitter image URL to original full resolution
@@ -514,21 +570,31 @@
 
   // Convert MP4 video into real animated GIF blob and download
   async function downloadGifAsRealGif(videoUrl, filename) {
-    showToast('Konwertowanie MP4 na animowany GIF (0%)...');
+    const progressToast = showToast('Pobieranie wideo do konwersji GIF...', false, true);
+    let localMedia = null;
     try {
-      const gifBlob = await window.convertVideoToGif(videoUrl, (percent) => {
-        showToast(`Konwertowanie na GIF... (${percent}%)`);
+      localMedia = await fetchMediaAsBlobUrl(videoUrl);
+      updateToast(progressToast, 'Konwertowanie MP4 na animowany GIF (0%)...');
+
+      const gifBlob = await window.convertVideoToGif(localMedia.blobUrl, (percent) => {
+        updateToast(progressToast, `Konwertowanie na GIF... (${percent}%)`);
       });
 
       const blobUrl = URL.createObjectURL(gifBlob);
       triggerAnchorDownload(blobUrl, filename);
 
       setTimeout(() => URL.revokeObjectURL(blobUrl), 10000);
+      removeToast(progressToast);
       showToast(`Pobrano animowany plik ${filename}!`);
     } catch (err) {
       console.error('[X Downloader GIF Error]', err);
+      removeToast(progressToast);
       showToast('Błąd konwersji na GIF. Pobieranie oryginału MP4...', true);
       downloadFile(videoUrl, filename.replace(/\.gif$/, '.mp4'));
+    } finally {
+      if (localMedia?.needsRevoke && localMedia.blobUrl) {
+        URL.revokeObjectURL(localMedia.blobUrl);
+      }
     }
   }
 
@@ -653,7 +719,7 @@
     const canvas = document.createElement('canvas');
     canvas.width = nw;
     canvas.height = nh;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
     ctx.drawImage(img, 0, 0);
 
     let imgData;
@@ -929,6 +995,12 @@
 
     showToast(`Pobieranie ${filename}...`);
 
+    // Prefer chrome.downloads via background service worker (bypasses CORS/CSP for video.twimg.com)
+    const bgRes = await sendBgMessage({ type: 'DOWNLOAD_FILE', url, filename });
+    if (bgRes?.ok) {
+      return;
+    }
+
     try {
       const resp = await fetch(url);
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -955,7 +1027,7 @@
   }
 
   // Show Toast notification
-  function showToast(message, isError = false) {
+  function showToast(message, isError = false, persistent = false) {
     let container = document.querySelector('.x-dl-toast-container');
     if (!container) {
       container = document.createElement('div');
@@ -969,12 +1041,24 @@
 
     container.appendChild(toast);
 
-    setTimeout(() => {
-      toast.style.opacity = '0';
-      toast.style.transform = 'translateY(12px)';
-      toast.style.transition = 'all 0.3s ease';
-      setTimeout(() => toast.remove(), 300);
-    }, 3500);
+    if (!persistent) {
+      setTimeout(() => removeToast(toast), 3500);
+    }
+    return toast;
+  }
+
+  function updateToast(toast, message) {
+    if (toast && toast.isConnected) {
+      toast.textContent = message;
+    }
+  }
+
+  function removeToast(toast) {
+    if (!toast || !toast.isConnected) return;
+    toast.style.opacity = '0';
+    toast.style.transform = 'translateY(12px)';
+    toast.style.transition = 'all 0.3s ease';
+    setTimeout(() => toast.remove(), 300);
   }
 
   // Start script execution

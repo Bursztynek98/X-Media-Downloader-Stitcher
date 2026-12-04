@@ -16,11 +16,18 @@
       "128": "icons/icon128.png"
     }
   },
+  "permissions": [
+    "downloads"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
   "host_permissions": [
     "https://*.x.com/*",
     "https://*.twitter.com/*",
     "https://*.twimg.com/*",
-    "https://api.vxtwitter.com/*"
+    "https://api.vxtwitter.com/*",
+    "https://api.fxtwitter.com/*"
   ],
   "content_scripts": [
     {
